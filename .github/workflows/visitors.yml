@@ -1,0 +1,41 @@
+name: Visitor map
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '23 * * * *'
+
+permissions:
+  contents: write
+concurrency: visitor-map
+
+jobs:
+  update:
+    if: github.repository == 'sunshy-1/sunshy-1.github.io' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: visitor-data
+      - name: Update aggregate counts
+        shell: bash
+        run: |
+          set -euo pipefail
+          days=$(( ($(date -u +%s) - $(date -ud 2026-01-01 +%s)) / 86400 + 2 ))
+          curl -fsS --max-time 25 --retry 2 "https://librecounter.org/sunshy-1.github.io/siteStats?days=$days" |
+            jq -ceS --slurpfile old visitors.json '
+              def count: type == "number" and . >= 0 and . == floor;
+              select((.total | count) and .total >= $old[0].total)
+              | {total, regions: (.byCountry // {})}
+              | select((.regions | type == "object") and all(.regions[]; count))
+              | .regions |= with_entries(select((.key | test("^[A-Z]{2}$")) and .value > 0))
+              | select((.regions | add // 0) <= .total)
+            ' > "$RUNNER_TEMP/totals.json"
+          cmp -s visitors.json "$RUNNER_TEMP/totals.json" && exit 0
+          cp "$RUNNER_TEMP/totals.json" visitors.json
+          git -c user.name='github-actions[bot]' \
+            -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m 'Refresh visitor totals' -- visitors.json
+          git push origin HEAD:refs/heads/visitor-data
